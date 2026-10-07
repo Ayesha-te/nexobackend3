@@ -663,6 +663,10 @@ const adminUserStatusSchema = z.object({
   status: z.enum(["active", "banned"]),
 });
 
+const adminPasswordResetSchema = z.object({
+  newPassword: z.string().min(6),
+});
+
 const adminWalletAdjustmentSchema = z.object({
   amount: z.number().positive(),
   direction: z.enum(["credit", "debit"]),
@@ -2058,6 +2062,7 @@ app.get("/api/user/dashboard", authenticate, async (req: AuthenticatedRequest, r
     notifications,
     settings,
     trainingSeatConfirmation,
+    approvedWithdrawals,
   ] =
     await Promise.all([
       getUserInvestmentOrders(user.id),
@@ -2071,6 +2076,7 @@ app.get("/api/user/dashboard", authenticate, async (req: AuthenticatedRequest, r
         .toArray(),
       getPublicSettings(),
       collections.trainingSeatConfirmations.findOne({ userId: user.id }),
+      collections.withdrawalRequests.find({ userId: user.id, status: "approved" }).toArray(),
     ]);
 
   const investments = await Promise.all(
@@ -2107,6 +2113,14 @@ app.get("/api/user/dashboard", authenticate, async (req: AuthenticatedRequest, r
       .filter((transaction) => transaction.type === "rise_coins_reward")
       .reduce((sum, transaction) => sum + transaction.amount, 0),
   );
+  // "Total Income" = lifetime amount this user has already withdrawn (completed payouts).
+  // Distinct from "Current Income" (availableBalance), which is earnings not yet withdrawn.
+  const totalWithdrawnIncome = roundCurrency(
+    (approvedWithdrawals as unknown as WithdrawalRequest[]).reduce(
+      (sum, withdrawal) => sum + withdrawal.netAmount,
+      0,
+    ),
+  );
 
   return res.json({
     user: await serializeUser(user, req),
@@ -2117,6 +2131,7 @@ app.get("/api/user/dashboard", authenticate, async (req: AuthenticatedRequest, r
       availableBalance: await getAvailableWalletBalance(user.id),
       totalCommissionEarned,
       totalRewardValue,
+      totalWithdrawnIncome,
       accountType: user.accountType,
     },
     investments,
@@ -2464,6 +2479,55 @@ app.get("/api/public/activity-feed", async (_req, res) => {
     .sort({ createdAt: -1 })
     .limit(30)
     .toArray();
+  return res.json({ items });
+});
+
+// Shared helper: "Current Income" for leaderboard purposes is the same figure shown on a
+// member's own dashboard (available balance = earned - already withdrawn - pending holds).
+async function getLeaderboardEntries(limit: number) {
+  const users = await collections.users.find({ role: "user" }).toArray();
+  const entries = await Promise.all(
+    users.map(async (u) => ({
+      user: u as unknown as User,
+      currentIncome: await getAvailableWalletBalance(u.id as string),
+    })),
+  );
+  entries.sort((a, b) => b.currentIncome - a.currentIncome);
+  return entries.slice(0, limit);
+}
+
+// Public: top 10 members by Current Income. Privacy-safe -- name + income only.
+app.get("/api/public/leaderboard", async (_req, res) => {
+  const entries = await getLeaderboardEntries(10);
+  return res.json({
+    items: entries.map((entry, index) => ({
+      rank: index + 1,
+      name: entry.user.name,
+      currentIncome: entry.currentIncome,
+    })),
+  });
+});
+
+// Admin: full leaderboard detail -- name, income, team size, email, phone.
+app.get("/api/admin/leaderboard", authenticate, requireAdmin, async (_req, res) => {
+  const entries = await getLeaderboardEntries(50);
+  const items = await Promise.all(
+    entries.map(async (entry, index) => {
+      const referralSummary = await getReferralCounts(entry.user.id);
+      return {
+        rank: index + 1,
+        userId: entry.user.id,
+        name: entry.user.name,
+        email: entry.user.email,
+        phone: entry.user.phone,
+        currentIncome: entry.currentIncome,
+        teamSize:
+          (referralSummary.level1 ?? 0) + (referralSummary.level2 ?? 0) + (referralSummary.level3 ?? 0),
+        directTeam: referralSummary.level1 ?? 0,
+        status: entry.user.status,
+      };
+    }),
+  );
   return res.json({ items });
 });
 
@@ -3349,6 +3413,44 @@ app.post("/api/admin/users/:id/wallet-adjustment", authenticate, requireAdmin, a
 
   const newBalance = await getWalletBalance(user.id);
   return res.json({ transaction, newBalance });
+});
+
+// Admin sets a brand-new password for a member (e.g. "forgot password" support requests).
+// The admin never sees or sets the OLD password -- only provides a new one, which is hashed
+// the same way as a normal signup/change-password flow. No plaintext password is ever stored.
+app.post("/api/admin/users/:id/reset-password", authenticate, requireAdmin, async (req: AuthenticatedRequest, res) => {
+  const body = parseSchema(adminPasswordResetSchema, req.body, res);
+  if (!body) {
+    return;
+  }
+
+  const user = await getUserById(String(req.params.id));
+  if (!user || user.role !== "user") {
+    return res.status(404).json({ message: "User not found." });
+  }
+
+  const passwordHash = await hashPassword(body.newPassword);
+  await collections.users.updateOne(
+    { id: user.id },
+    { $set: { passwordHash, updatedAt: nowIso() } },
+  );
+
+  await addNotification(
+    user.id,
+    "system",
+    "Password reset by admin",
+    "Your account password was reset by an admin. Contact support if you did not request this.",
+  );
+
+  await addAuditLog(
+    { userId: req.authUser!.id, email: req.authUser!.email, role: req.authUser!.role },
+    "ADMIN_PASSWORD_RESET",
+    "user",
+    user.id,
+    {},
+  );
+
+  return res.json({ message: "Password reset successfully." });
 });
 
 app.patch("/api/admin/users/:id", authenticate, requireAdmin, async (req: AuthenticatedRequest, res) => {
