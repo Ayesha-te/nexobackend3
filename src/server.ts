@@ -141,7 +141,7 @@ type PaymentMethodType = "easypaisa" | "jazzcash" | "bank" | "binance";
 
 type AccountRequestStatus = "pending" | "approved" | "rejected";
 
-type ActivityFeedType = "signup" | "withdrawal";
+type ActivityFeedType = "signup" | "withdrawal" | "reward_claimed";
 
 type User = {
   id: string;
@@ -218,6 +218,10 @@ type WalletTransaction = {
   referenceId: string | null;
   referenceType: string | null;
   createdAt: string;
+  // Only set on referral/team commission credits: how many Rise Coins the originating
+  // downline investment contributed toward this user's own rank-qualifying total, for
+  // display alongside the money in Recent Wallet Activity. Never used for balance math.
+  riseCoinsEarned?: number;
 };
 
 type RewardMilestone = {
@@ -1215,6 +1219,17 @@ async function getRewardClaimsForUser(userId: string) {
   return (await collections.rewardClaims.find({ userId }).sort({ claimedAt: -1 }).toArray()) as unknown as RewardClaim[];
 }
 
+// "Current Level" for admin visibility: the highest reward milestone the user's current
+// Rise Coins total has reached (not necessarily claimed yet), or "New" if below the first
+// milestone threshold. Reuses the same milestone list the member-facing claim flow uses.
+async function getCurrentRewardLevel(totalRiseCoins: number) {
+  const settings = await getPublicSettings();
+  const reached = settings.rewardMilestones
+    .filter((milestone) => totalRiseCoins >= milestone.riseCoinsRequired)
+    .sort((a, b) => b.riseCoinsRequired - a.riseCoinsRequired)[0];
+  return reached?.title ?? "New";
+}
+
 async function getReservedWithdrawalAmount(userId: string) {
   const pendingRequests = (await collections.withdrawalRequests.find({
     userId,
@@ -1500,32 +1515,44 @@ async function distributeInvestmentCommissions(user: User, plan: Plan, paymentId
   const userRiseCoins = await getUserRiseCoins(user.id);
   const userTier = getReferralTierByRiseCoins(userRiseCoins);
   const maxLevels = userTier.riseCoinsRequired >= 4000 ? 3 : 2; // Level 3 (Elevate) = 4000 riseCoins
-  
+
   const uplines = await getReferralUplines(user, maxLevels);
+  const settings = await getPublicSettings();
 
   for (const { level, user: sponsor } of uplines) {
     const sponsorRiseCoins = await getUserRiseCoins(sponsor.id);
     const sponsorTier = getReferralTierByRiseCoins(sponsorRiseCoins);
     let percentage = 0;
+    let riseCoinsPercent = 0;
     if (level === 1) {
       percentage = sponsorTier.directPercent;
+      riseCoinsPercent = settings.referralRiseCoinsRules.level1Percent;
     } else if (level === 2) {
       percentage = sponsorTier.indirectPercent;
+      riseCoinsPercent = settings.referralRiseCoinsRules.level2Percent;
     } else if (level === 3) {
       percentage = sponsorTier.teamPercent;
+      riseCoinsPercent = settings.referralRiseCoinsRules.level3Percent;
     }
 
     if (!percentage || percentage <= 0) continue;
 
     const amount = roundCurrency((plan.price * percentage) / 100);
-    await addWalletCredit(
-      sponsor.id,
-      "referral_commission",
+    // Rise Coins this specific downline purchase contributes toward the sponsor's own
+    // rank-qualifying total -- shown alongside the money on Recent Wallet Activity.
+    // Purely informational; never added to any balance or used in rank math itself
+    // (getUserRiseCoinsSummary already computes the real rank-qualifying total directly).
+    const riseCoinsEarned = Math.round((plan.riseCoins * riseCoinsPercent) / 100);
+    await addWalletTransaction({
+      userId: sponsor.id,
       amount,
-      `Level ${level} referral commission from ${user.name}'s ${plan.name}`,
-      paymentId,
-      "investment",
-    );
+      direction: "credit",
+      type: "referral_commission",
+      description: `Level ${level} referral commission from ${user.name}'s ${plan.name}`,
+      referenceId: paymentId,
+      referenceType: "investment",
+      riseCoinsEarned,
+    });
     await addNotification(
       sponsor.id,
       "commission",
@@ -2113,11 +2140,12 @@ app.get("/api/user/dashboard", authenticate, async (req: AuthenticatedRequest, r
       .filter((transaction) => transaction.type === "rise_coins_reward")
       .reduce((sum, transaction) => sum + transaction.amount, 0),
   );
-  // "Total Income" = lifetime amount this user has already withdrawn (completed payouts).
+  // "Total Income" = lifetime amount this user has already withdrawn (completed payouts),
+  // counted as the original requested amount -- NOT the net amount after service charges.
   // Distinct from "Current Income" (availableBalance), which is earnings not yet withdrawn.
   const totalWithdrawnIncome = roundCurrency(
     (approvedWithdrawals as unknown as WithdrawalRequest[]).reduce(
-      (sum, withdrawal) => sum + withdrawal.netAmount,
+      (sum, withdrawal) => sum + withdrawal.amount,
       0,
     ),
   );
@@ -2640,6 +2668,11 @@ app.post("/api/user/rewards/claim", authenticate, async (req: AuthenticatedReque
     claim.id,
     { riseCoinsRequired: milestone.riseCoinsRequired, rewardAmount: milestone.rewardAmount },
   );
+  await addActivityFeedEntry({
+    type: "reward_claimed",
+    name: user.name,
+    amount: milestone.rewardAmount,
+  });
 
   return res.status(201).json({
     claim,
@@ -3297,11 +3330,19 @@ app.get("/api/admin/users", authenticate, requireAdmin, async (req, res) => {
   const items = await Promise.all(
     users.map(async (user) => {
       const serializedUser = await serializeUser(user, req);
+      const [totalRiseCoins, rewardClaims] = await Promise.all([
+        getUserRiseCoins(user.id),
+        getRewardClaimsForUser(user.id),
+      ]);
       return {
         ...serializedUser,
         activeInvestmentValue: await getUserActiveInvestmentValue(user.id),
-        totalRiseCoins: await getUserRiseCoins(user.id),
+        totalRiseCoins,
         referrals: await getReferralCounts(user.id),
+        currentLevel: await getCurrentRewardLevel(totalRiseCoins),
+        totalRewardCredited: roundCurrency(
+          rewardClaims.reduce((sum, claim) => sum + claim.rewardAmount, 0),
+        ),
       };
     }),
   );
@@ -3330,14 +3371,23 @@ app.get("/api/admin/users/:id", authenticate, requireAdmin, async (req, res) => 
     }),
   );
 
+  const [totalRiseCoins, rewardClaims] = await Promise.all([
+    getUserRiseCoins(user.id),
+    getRewardClaimsForUser(user.id),
+  ]);
+
   return res.json({
     user: await serializeUser(user, req),
     referrals: await getReferralCounts(user.id),
     investments: investmentsWithPlans,
     walletTransactions: await getWalletTransactionsForUser(user.id),
-    rewardClaims: await getRewardClaimsForUser(user.id),
+    rewardClaims,
     withdrawals: await collections.withdrawalRequests.find({ userId: user.id }).sort({ createdAt: -1 }).toArray(),
-    totalRiseCoins: await getUserRiseCoins(user.id),
+    totalRiseCoins,
+    currentLevel: await getCurrentRewardLevel(totalRiseCoins),
+    totalRewardCredited: roundCurrency(
+      rewardClaims.reduce((sum, claim) => sum + claim.rewardAmount, 0),
+    ),
   });
 });
 
