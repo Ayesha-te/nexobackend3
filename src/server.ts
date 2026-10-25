@@ -3907,8 +3907,14 @@ app.patch("/api/admin/withdrawals/:id", authenticate, requireAdmin, async (req, 
   }
 
   if (body.status === "approved") {
-    const availableBalance = await getAvailableWalletBalance(user.id);
-    if (request.amount > availableBalance) {
+    // Check against the actual wallet balance, not getAvailableWalletBalance() -- that
+    // function already subtracts every pending request's reserved amount, INCLUDING this
+    // very request being approved right now. Checking against it here would double-count
+    // this withdrawal's own reservation and falsely reject withdrawals the user's real
+    // balance can easily cover. Approving debits the raw balance directly, so the raw
+    // balance is the correct thing to validate against.
+    const walletBalance = await getWalletBalance(user.id);
+    if (request.amount > walletBalance) {
       return res.status(400).json({ message: "User no longer has enough available balance." });
     }
 
