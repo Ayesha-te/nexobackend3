@@ -175,18 +175,18 @@ export const DEFAULT_REFERRAL_RISE_COINS_RULES = {
 
 // Referral tiers are exposed to the frontend so it can explain the active rank ladder.
 export const DEFAULT_REFERRAL_TIERS = [
-  { title: "Starter", riseCoinsRequired: 300, directPercent: 30, indirectPercent: 8, teamPercent: 0 },
-  { title: "Bronze", riseCoinsRequired: 600, directPercent: 30, indirectPercent: 9, teamPercent: 0 },
-  { title: "Silver", riseCoinsRequired: 1000, directPercent: 32, indirectPercent: 9, teamPercent: 5 },
-  { title: "Gold", riseCoinsRequired: 1300, directPercent: 33, indirectPercent: 10, teamPercent: 6 },
-  { title: "Platinum", riseCoinsRequired: 1600, directPercent: 34, indirectPercent: 11, teamPercent: 7 },
-  { title: "Diamond", riseCoinsRequired: 2000, directPercent: 35, indirectPercent: 11, teamPercent: 8 },
-  { title: "Elite", riseCoinsRequired: 4000, directPercent: 36, indirectPercent: 12, teamPercent: 9 },
-  { title: "Royal", riseCoinsRequired: 8000, directPercent: 37, indirectPercent: 12, teamPercent: 10 },
-  { title: "Master", riseCoinsRequired: 15000, directPercent: 38, indirectPercent: 13, teamPercent: 10 },
-  { title: "Superior", riseCoinsRequired: 25000, directPercent: 39, indirectPercent: 13, teamPercent: 10 },
-  { title: "Champion", riseCoinsRequired: 50000, directPercent: 40, indirectPercent: 13, teamPercent: 10 },
-  { title: "Ultimate", riseCoinsRequired: 100000, directPercent: 40, indirectPercent: 14, teamPercent: 10 },
+  { title: "Starter", riseCoinsRequired: 300, directPercent: 70, indirectPercent: 2, teamPercent: 0 },
+  { title: "Bronze", riseCoinsRequired: 600, directPercent: 70, indirectPercent: 2, teamPercent: 0 },
+  { title: "Silver", riseCoinsRequired: 1000, directPercent: 70, indirectPercent: 2, teamPercent: 1 },
+  { title: "Gold", riseCoinsRequired: 1300, directPercent: 70, indirectPercent: 2, teamPercent: 1 },
+  { title: "Platinum", riseCoinsRequired: 1600, directPercent: 70, indirectPercent: 2, teamPercent: 1 },
+  { title: "Diamond", riseCoinsRequired: 2000, directPercent: 70, indirectPercent: 2, teamPercent: 1 },
+  { title: "Elite", riseCoinsRequired: 4000, directPercent: 70, indirectPercent: 2, teamPercent: 1 },
+  { title: "Royal", riseCoinsRequired: 8000, directPercent: 71, indirectPercent: 2, teamPercent: 1 },
+  { title: "Master", riseCoinsRequired: 15000, directPercent: 72, indirectPercent: 2, teamPercent: 1 },
+  { title: "Superior", riseCoinsRequired: 25000, directPercent: 73, indirectPercent: 2, teamPercent: 1 },
+  { title: "Champion", riseCoinsRequired: 50000, directPercent: 74, indirectPercent: 2, teamPercent: 1 },
+  { title: "Ultimate", riseCoinsRequired: 100000, directPercent: 75, indirectPercent: 2, teamPercent: 1 },
 ] as const;
 export const DEFAULT_REWARD_MILESTONES = [
   { riseCoinsRequired: 300, rewardAmount: 1000, title: "Starter" },
