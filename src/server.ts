@@ -309,6 +309,7 @@ type PaymentMethod = {
 
 type Settings = {
   platformName: string;
+  logoUrl: string | null;
   supportEmail: string;
   contactDetails: {
     phone1: string;
@@ -947,6 +948,7 @@ function normalizePaymentMethods(paymentMethods?: unknown): PaymentMethod[] {
 function normalizeSettings(settings?: Partial<Settings> | null): Settings {
   return {
     platformName: settings?.platformName ?? DEFAULT_PLATFORM_NAME,
+    logoUrl: typeof settings?.logoUrl === "string" && settings.logoUrl.length > 0 ? settings.logoUrl : null,
     supportEmail: settings?.supportEmail ?? DEFAULT_SUPPORT_EMAIL,
     contactDetails: {
       phone1: settings?.contactDetails?.phone1 ?? DEFAULT_SUPPORT_PHONE_1,
@@ -2483,6 +2485,7 @@ app.get("/api/public/site-info", async (_req, res) => {
   const settings = await getPublicSettings();
   return res.json({
     platformName: settings.platformName,
+    logoUrl: settings.logoUrl,
     supportEmail: settings.supportEmail,
     contactDetails: settings.contactDetails,
     adminWhatsApp: settings.adminWhatsApp,
@@ -4077,6 +4080,53 @@ app.put("/api/admin/settings", authenticate, requireAdmin, async (req: Authentic
     settings,
     latestAnnouncement,
   });
+});
+
+app.post(
+  "/api/admin/settings/logo",
+  authenticate,
+  requireAdmin,
+  (req: AuthenticatedRequest, res, next) => {
+    upload.single("logo")(req, res, (error) => {
+      if (error) {
+        return respondToUploadError(res, error);
+      }
+      return next();
+    });
+  },
+  async (req: AuthenticatedRequestWithOptionalFile, res) => {
+    const file = req.file;
+    if (!file) {
+      return res.status(400).json({ message: "Upload a logo image file." });
+    }
+
+    const logoUrl = buildDataUri(file.buffer.toString("base64"), file.mimetype);
+    await collections.settings.updateOne({}, { $set: { logoUrl } }, { upsert: true });
+
+    await addAuditLog(
+      { userId: req.authUser!.id, email: req.authUser!.email, role: req.authUser!.role },
+      "SETTINGS_UPDATED",
+      "settings",
+      "logo",
+      {},
+    );
+
+    return res.json({ logoUrl });
+  },
+);
+
+app.delete("/api/admin/settings/logo", authenticate, requireAdmin, async (req: AuthenticatedRequest, res) => {
+  await collections.settings.updateOne({}, { $set: { logoUrl: null } }, { upsert: true });
+
+  await addAuditLog(
+    { userId: req.authUser!.id, email: req.authUser!.email, role: req.authUser!.role },
+    "SETTINGS_UPDATED",
+    "settings",
+    "logo",
+    { removed: true },
+  );
+
+  return res.json({ logoUrl: null });
 });
 
 app.get("/api/admin/transactions", authenticate, requireAdmin, async (req, res) => {
